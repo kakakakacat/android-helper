@@ -11,6 +11,7 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.Label
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.MethodNode
 import java.io.File
 
 interface LayoutParams : InstrumentationParameters {
@@ -86,8 +87,15 @@ private class LayoutClassVisitor(
         access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?,
     ): MethodVisitor {
         val delegate = super.visitMethod(access, name, descriptor, signature, exceptions)
-        return LayoutMethodVisitor(delegate, types, { line -> site(name, line) }) { hook ->
-            hits.merge(hook, 1, Int::plus)
+        // 先收下整个方法做栈分析，再重放给真正改写的 visitor
+        return object : MethodNode(Opcodes.ASM9, access, name, descriptor, signature, exceptions) {
+            override fun visitEnd() {
+                super.visitEnd()
+                val created = constructedOnStack(className.replace('.', '/'), this, types::isView)
+                accept(LayoutMethodVisitor(delegate, created, types, { line -> site(name, line) }) { hook ->
+                    hits.merge(hook, 1, Int::plus)
+                })
+            }
         }
     }
 
@@ -114,6 +122,8 @@ private class LayoutClassVisitor(
 
 private class LayoutMethodVisitor(
     next: MethodVisitor,
+    /** 哪几条 `<init>` 调用之后可以记录 created，见 [constructedOnStack]。 */
+    private val created: Set<Int>,
     private val types: TypeOracle,
     private val site: (Int) -> String,
     private val onHit: (String) -> Unit,
@@ -121,27 +131,18 @@ private class LayoutMethodVisitor(
 
     private var line = 0
 
-    /** 还没执行 `<init>` 的 NEW，用来区分 `new View(...)` 和构造函数里的 `super(...)`。 */
-    private val pendingNew = ArrayDeque<String>()
+    private var initIndex = 0
 
     override fun visitLineNumber(line: Int, start: Label?) {
         this.line = line
         super.visitLineNumber(line, start)
     }
 
-    override fun visitTypeInsn(opcode: Int, type: String) {
-        if (opcode == Opcodes.NEW) pendingNew.addLast(type)
-        super.visitTypeInsn(opcode, type)
-    }
-
     override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
         // ---- new XxxView(...) ----
         if (opcode == Opcodes.INVOKESPECIAL && name == "<init>") {
-            val isNew = pendingNew.lastOrNull() == owner
-            if (isNew) pendingNew.removeLast()
             super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
-            // javac / kotlinc 的 new 都是 NEW, DUP, <args>, INVOKESPECIAL —— 调用后栈顶还剩一份引用
-            if (isNew && types.isView(owner)) {
+            if (initIndex++ in created) {
                 super.visitInsn(Opcodes.DUP)
                 super.visitLdcInsn(site(line))
                 super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "created", "(Ljava/lang/Object;Ljava/lang/String;)V", false)

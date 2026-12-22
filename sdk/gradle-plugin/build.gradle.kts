@@ -42,7 +42,12 @@ dependencies {
     compileOnly("com.android.tools.build:gradle-api:9.2.1")
     implementation("org.ow2.asm:asm:9.8")
     implementation("org.ow2.asm:asm-commons:9.8")
+    implementation("org.ow2.asm:asm-analysis:9.8")
+    testImplementation(kotlin("test-junit5"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+tasks.test { useJUnitPlatform() }
 
 gradlePlugin {
     plugins {

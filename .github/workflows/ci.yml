@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: "25" }
       - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew --console=plain :gradle-plugin:test
+        working-directory: sdk
       - name: Build sample (debug + release) and check release isolation
         working-directory: sdk
         run: |
